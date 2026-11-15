@@ -1,0 +1,45 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "CUDA №1 — информация об устройстве",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/computing_systems_cuda/lab1_device_info/main.exe",
+      "cwd": "${workspaceFolder}/computing_systems_cuda/lab1_device_info",
+      "externalConsole": true
+    },
+    {
+      "name": "CUDA №2 — сложение векторов",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/computing_systems_cuda/lab2_vector_add/main.exe",
+      "cwd": "${workspaceFolder}/computing_systems_cuda/lab2_vector_add",
+      "externalConsole": true
+    },
+    {
+      "name": "CUDA №3 — разделяемая память",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/computing_systems_cuda/lab3_shared_memory/main.exe",
+      "cwd": "${workspaceFolder}/computing_systems_cuda/lab3_shared_memory",
+      "externalConsole": true
+    },
+    {
+      "name": "CUDA №4 — константная память",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/computing_systems_cuda/lab4_constant_memory/main.exe",
+      "cwd": "${workspaceFolder}/computing_systems_cuda/lab4_constant_memory",
+      "externalConsole": true
+    },
+    {
+      "name": "CUDA №5 — текстурная память",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/computing_systems_cuda/lab5_texture_memory/main.exe",
+      "cwd": "${workspaceFolder}/computing_systems_cuda/lab5_texture_memory",
+      "externalConsole": true
+    }
+  ]
+}

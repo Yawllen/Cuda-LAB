@@ -1,3 +1,6 @@
+// Лабораторная №3. Моя цель — освоить shared memory и синхронизацию потоков блока.
+// Считаю скалярное произведение: GPU суммирует произведения внутри блоков,
+// а на CPU я складываю частичные суммы и сравниваю с последовательным расчётом.
 #define NOMINMAX
 #include <cuda_runtime.h>
 #include <windows.h>
@@ -9,30 +12,42 @@
 #include <new>
 #include <vector>
 
+// В dotProductKernel я свожу произведения одного блока к одной частичной сумме.
 __global__ void dotProductKernel(const double* first, const double* second,
                                  double* partialSums, int size) {
+    // Размер общей памяти я передаю третьим параметром запуска; она своя у каждого блока.
+    // Shared memory доступна потокам одного блока: через неё я не обмениваюсь данными между блоками.
     extern __shared__ double sharedSums[];
 
     const int threadIndex = threadIdx.x;
     const int index = blockIdx.x * blockDim.x + threadIndex;
 
-    // Потоки за пределами векторов участвуют в суммировании с нулём.
+    // Для лишних потоков записываю ноль. Не выхожу раньше: весь блок должен дойти до барьера.
     sharedSums[threadIndex] = index < size ? first[index] * second[index] : 0.0;
     __syncthreads();
 
+    // На каждом шаге я вдвое сокращаю число слагаемых: 128, 64, ..., 1 для блока из 256 потоков.
+    // Моя схема требует степени двойки в размере блока; произвольный размер без доработки не подставляю.
+    // Первый барьер гарантирует, что произведения соседних потоков уже записаны перед их чтением.
     for (int stride = blockDim.x / 2; stride > 0; stride /= 2) {
         if (threadIndex < stride) {
             sharedSums[threadIndex] += sharedSums[threadIndex + stride];
         }
+        // Жду весь блок, прежде чем следующий шаг начнёт читать обновлённые суммы.
+        // Барьер ставлю вне if: потоки без сложения тоже участвуют в синхронизации.
         __syncthreads();
     }
 
+    // Поручаю потоку 0 записать сумму блока в global memory; атомарные операции не нужны.
+    // Каждый блок пишет в свой partialSums[blockIdx.x], поэтому блоки не спорят за один адрес.
     if (threadIndex == 0) {
         partialSums[blockIdx.x] = sharedSums[0];
     }
 }
 
+// В main я подготавливаю векторы, запускаю редукцию и оцениваю погрешность.
 int main() {
+    // Настраиваю консоль и проверяю размер до выделения памяти.
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
 
@@ -47,6 +62,7 @@ int main() {
         return 1;
     }
 
+    // Округляю число блоков вверх; для каждого блока резервирую одну частичную сумму.
     const int blockCount = (size + threadsPerBlock - 1) / threadsPerBlock;
     std::vector<double> first;
     std::vector<double> second;
@@ -60,16 +76,19 @@ int main() {
         return 1;
     }
 
+    // Заполняю оба вектора дробными значениями по фиксированным формулам.
     for (int index = 0; index < size; ++index) {
         first[index] = static_cast<double>(index % 101 - 50) / 50.0;
         second[index] = static_cast<double>(index % 67 - 33) / 33.0;
     }
 
+    // Получаю независимый последовательный эталон скалярного произведения на CPU.
     double cpuResult = 0.0;
     for (int index = 0; index < size; ++index) {
         cpuResult += first[index] * second[index];
     }
 
+    // В checkCuda я проверяю CUDA-вызовы и сообщаю, какой шаг завершился ошибкой.
     auto checkCuda = [](cudaError_t status, const char* operation) {
         if (status != cudaSuccess) {
             std::cerr << "Ошибка CUDA (" << operation << "): "
@@ -79,6 +98,7 @@ int main() {
         return true;
     };
 
+    // Убеждаюсь, что GPU доступен, и выбираю устройство 0.
     int deviceCount = 0;
     if (!checkCuda(cudaGetDeviceCount(&deviceCount), "проверка устройств")) {
         return 1;
@@ -95,6 +115,7 @@ int main() {
     double* deviceSecond = nullptr;
     double* devicePartialSums = nullptr;
 
+    // В cleanup я освобождаю только те GPU-буферы, которые успел создать.
     auto cleanup = [&]() {
         bool success = true;
         if (devicePartialSums != nullptr) {
@@ -111,11 +132,13 @@ int main() {
         }
         return success;
     };
+    // Через fail я завершаю ошибочный путь с очисткой уже выделенной памяти.
     auto fail = [&]() {
         cleanup();
         return 1;
     };
 
+    // Выделяю на GPU два входных вектора и массив частичных сумм по числу блоков.
     if (!checkCuda(cudaMalloc(reinterpret_cast<void**>(&deviceFirst),
                               static_cast<std::size_t>(size) * sizeof(double)),
                    "выделение первого вектора")) {
@@ -132,6 +155,7 @@ int main() {
         return fail();
     }
 
+    // Копирую исходные векторы в global memory; shared memory заполнится уже в ядре.
     const std::size_t vectorBytes = static_cast<std::size_t>(size) * sizeof(double);
     if (!checkCuda(cudaMemcpy(deviceFirst, first.data(), vectorBytes, cudaMemcpyHostToDevice),
                    "копирование первого вектора на устройство")) {
@@ -142,6 +166,9 @@ int main() {
         return fail();
     }
 
+    // На блок выделяю 256 элементов double в shared memory; проверяю запуск и завершение.
+    // Третий параметр <<<...>>> — 256 * sizeof(double) = 2048 байт на каждый блок, не на всю сетку.
+    // __syncthreads согласует потоки блока; cudaDeviceSynchronize здесь позволяет CPU дождаться GPU.
     dotProductKernel<<<blockCount, threadsPerBlock,
                        threadsPerBlock * sizeof(double)>>>(
         deviceFirst, deviceSecond, devicePartialSums, size);
@@ -151,6 +178,7 @@ int main() {
     if (!checkCuda(cudaDeviceSynchronize(), "ожидание завершения ядра")) {
         return fail();
     }
+    // Возвращаю с GPU только частичные суммы, а не все попарные произведения.
     if (!checkCuda(cudaMemcpy(partialSums.data(), devicePartialSums,
                               static_cast<std::size_t>(blockCount) * sizeof(double),
                               cudaMemcpyDeviceToHost),
@@ -158,11 +186,18 @@ int main() {
         return fail();
     }
 
+    // На CPU я складываю частичные суммы GPU в окончательный результат.
+    // Не пытаюсь синхронизировать все блоки через __syncthreads: он этого не умеет.
+    // Поэтому gpuResult содержит итог гибридного расчёта: редукция на GPU и финальная сумма на CPU.
     double gpuResult = 0.0;
     for (double partialSum : partialSums) {
         gpuResult += partialSum;
     }
 
+    // Учитываю разный порядок сложения double: сравниваю с абсолютным и относительным допуском.
+    // Даже double не делает сложение ассоциативным: (a + b) + c может отличаться от a + (b + c).
+    // Абсолютный допуск нужен вблизи нуля, относительный увеличивает допуск с модулем CPU-результата.
+    // Дополнительно исключаю NaN и бесконечность, которые нельзя принять за корректный результат.
     const double error = std::abs(gpuResult - cpuResult);
     constexpr double absoluteTolerance = 1e-9;
     constexpr double relativeTolerance = 1e-12;
@@ -171,6 +206,7 @@ int main() {
                                std::isfinite(error);
     const bool matches = finiteResults && error <= tolerance;
 
+    // Вывожу оба результата, фактическую погрешность и допуск, чтобы объяснить сверку на сдаче.
     std::cout << std::setprecision(15)
               << "Результат GPU: " << gpuResult << "\n"
               << "Результат CPU: " << cpuResult << "\n"
@@ -179,6 +215,7 @@ int main() {
               << (matches ? "Результаты совпадают в пределах погрешности.\n"
                           : "Ошибка: результаты не совпадают или не являются конечными.\n");
 
+    // Возвращаю успех только при совпадении результатов и успешном освобождении памяти.
     const bool cleanupSucceeded = cleanup();
     return matches && cleanupSucceeded ? 0 : 1;
 }

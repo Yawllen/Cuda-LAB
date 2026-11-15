@@ -1,3 +1,6 @@
+// Лабораторная №5. Моя цель — использовать texture objects для расчёта распространения тепла.
+// Задаю четыре постоянных источника, читаю соседей через tex2D и обновляю поле на GPU.
+// На каждом шаге меняю входной и выходной буферы местами; результат сверяю с CPU и сохраняю в PPM.
 #define NOMINMAX
 #include <windows.h>
 
@@ -14,13 +17,17 @@
 
 #include <cuda_runtime.h>
 
+// Ограничиваю объём работы и задаю коэффициент шага 0,2 для устойчивой двумерной схемы.
 constexpr int MAX_SIZE = 512;
 constexpr int MAX_ITERATIONS = 1000;
 constexpr float STEP_COEFFICIENT = 0.2f;
+// Для моей явной схемы с четырьмя соседями выбираю коэффициент не больше 1/4: 0,2 укладывается в предел.
+// Физический шаг времени и размер ячейки отдельно не задаю: это учебная дискретная модель.
 constexpr float COMPARISON_TOLERANCE = 1.0e-3f;
 constexpr float AMBIENT_TEMPERATURE = 20.0f;
 
-// Четыре источника остаются разными ячейками даже при минимальном размере сетки.
+// В sourceTemperature я задаю четыре постоянных источника; -1 обозначает обычную ячейку.
+// Выбираю координаты так, чтобы источники не сливались даже на сетке 2 x 2.
 __host__ __device__ float sourceTemperature(int x, int y, int size) {
     const int first = size / 4;
     const int second = (3 * size) / 4;
@@ -32,33 +39,46 @@ __host__ __device__ float sourceTemperature(int x, int y, int size) {
     return -1.0f;
 }
 
-// Текстура читает только входное поле; каждый поток записывает свою ячейку второго буфера.
+// В updateTemperature я поручаю каждому потоку одну ячейку нового поля.
+// Читаю только старое поле через текстуру, а пишу в другой буфер, чтобы потоки не мешали друг другу.
+// Texture object — способ чтения существующей GPU-памяти с заданными правилами, не отдельная копия поля.
+// В ту же память во время этого ядра не пишу: иначе чтение через texture cache не даёт нужной согласованности.
 __global__ void updateTemperature(cudaTextureObject_t inputTexture,
                                   float* output,
                                   size_t outputPitch,
                                   int size) {
+    // Получаю двумерные координаты; лишние потоки последнего блока завершаю без записи.
     const int x = blockIdx.x * blockDim.x + threadIdx.x;
     const int y = blockIdx.y * blockDim.y + threadIdx.y;
     if (x >= size || y >= size) return;
+    // Здесь ранний выход допустим: барьеров __syncthreads в этом ядре нет.
 
+    // Удерживаю температуру источника постоянной, для остальных ячеек считаю шаг диффузии.
     const float source = sourceTemperature(x, y, size);
     float temperature;
     if (source >= 0.0f) {
         temperature = source;
     } else {
+        // Читаю центр и четырёх соседей по центрам texel; clamp ограничивает чтение на краях.
+        // При normalizedCoords=0 координаты задаю в texel, а +0,5 выбирает центр ячейки.
+        // Читаю значения float без цветовой нормировки и без линейной интерполяции соседей.
         const float center = tex2D<float>(inputTexture, x + 0.5f, y + 0.5f);
         const float left = tex2D<float>(inputTexture, x - 0.5f, y + 0.5f);
         const float right = tex2D<float>(inputTexture, x + 1.5f, y + 0.5f);
         const float top = tex2D<float>(inputTexture, x + 0.5f, y - 0.5f);
         const float bottom = tex2D<float>(inputTexture, x + 0.5f, y + 1.5f);
         temperature = center + STEP_COEFFICIENT * (left + right + top + bottom - 4.0f * center);
+        // Источники в эту формулу не попадают: выше я сохраняю их заданную температуру на каждом шаге.
     }
 
+    // Учитываю pitch — реальный шаг строки в байтах, который может быть больше size * sizeof(float).
+    // Для смещения на y строк перехожу к char*: прибавление к float* считалось бы в элементах, не байтах.
     float* outputRow = reinterpret_cast<float*>(reinterpret_cast<char*>(output) +
                                                  static_cast<size_t>(y) * outputPitch);
     outputRow[x] = temperature;
 }
 
+// В checkCuda я проверяю CUDA-вызов и указываю операцию и код ошибки.
 bool checkCuda(cudaError_t status, const char* operation) {
     if (status == cudaSuccess) return true;
     std::cerr << "Ошибка CUDA (" << operation << "), код "
@@ -66,6 +86,7 @@ bool checkCuda(cudaError_t status, const char* operation) {
     return false;
 }
 
+// В writeAll я повторяю запись, пока не сохранены все байты, и обнаруживаю частичную запись.
 bool writeAll(HANDLE file, const void* data, size_t byteCount) {
     const unsigned char* bytes = static_cast<const unsigned char*>(data);
     size_t writtenTotal = 0;
@@ -81,12 +102,14 @@ bool writeAll(HANDLE file, const void* data, size_t byteCount) {
     return true;
 }
 
+// В writePpm я преобразую температуры в RGB и сохраняю тепловую карту в формате P6.
 bool writePpm(const std::filesystem::path& path,
               const std::string& printablePath,
               const std::vector<float>& temperatures,
               int size,
               float minimum,
               float maximum) {
+    // Создаю только новый файл: существующую картинку я не перезаписываю.
     HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
@@ -99,6 +122,7 @@ bool writePpm(const std::filesystem::path& path,
         return false;
     }
 
+    // Записываю заголовок PPM с размером сетки и максимальным значением RGB-канала 255.
     char header[64];
     const int headerLength = std::snprintf(header, sizeof(header), "P6\n%d %d\n255\n", size, size);
     bool success = headerLength > 0 && static_cast<size_t>(headerLength) < sizeof(header) &&
@@ -106,6 +130,8 @@ bool writePpm(const std::filesystem::path& path,
     unsigned char row[MAX_SIZE * 3];
     const float range = maximum - minimum;
 
+    // Нормирую цвет по минимуму и максимуму этого запуска и записываю картинку построчно.
+    // На сдаче помню: одинаковый цвет разных запусков не обязательно означает одну температуру.
     for (int y = 0; success && y < size; ++y) {
         for (int x = 0; x < size; ++x) {
             const float value = temperatures[static_cast<size_t>(y) * size + x];
@@ -120,6 +146,7 @@ bool writePpm(const std::filesystem::path& path,
         success = writeAll(file, row, static_cast<size_t>(size) * 3);
     }
 
+    // Проверяю закрытие файла; при ошибке удаляю только свой неполный результат.
     if (!success) std::cerr << "Ошибка записи тепловой карты: " << printablePath << '\n';
     if (!CloseHandle(file)) {
         std::cerr << "Не удалось закрыть файл тепловой карты: " << printablePath << '\n';
@@ -131,10 +158,13 @@ bool writePpm(const std::filesystem::path& path,
     return success;
 }
 
+// В main я выполняю одинаковые шаги диффузии на CPU и GPU и сравниваю каждую ячейку.
 int main() {
+    // Включаю UTF-8 для русских подсказок и путей к результатам.
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
 
+    // Храню два GPU-буфера, их шаги строк и текстуры; нулевые значения означают отсутствие ресурса.
     float* deviceFirst = nullptr;
     float* deviceSecond = nullptr;
     size_t pitchFirst = 0;
@@ -142,6 +172,8 @@ int main() {
     cudaTextureObject_t textureFirst = 0;
     cudaTextureObject_t textureSecond = 0;
 
+    // В cleanupCuda я сначала уничтожаю текстуры и только затем освобождаю их GPU-память.
+    // Уничтожение texture object само по себе не освобождает буфер, с которым я его связал.
     auto cleanupCuda = [&]() {
         bool success = true;
         if (textureFirst != 0) {
@@ -163,6 +195,7 @@ int main() {
         return success;
     };
 
+    // Перехватываю нехватку памяти CPU; ввожу размер сетки и число шагов в допустимых пределах.
     try {
         int size = 0;
         int iterations = 0;
@@ -177,6 +210,8 @@ int main() {
             return 1;
         }
 
+        // Создаю начальное поле 20 градусов, затем размещаю в нём четыре источника.
+        // Сетка 2 x 2 целиком занята четырьмя источниками: для наблюдения диффузии выбираю сетку побольше.
         const size_t cellCount = static_cast<size_t>(size) * size;
         const size_t rowBytes = static_cast<size_t>(size) * sizeof(float);
         std::vector<float> initial(cellCount, AMBIENT_TEMPERATURE);
@@ -190,6 +225,8 @@ int main() {
             }
         }
 
+        // На CPU я считаю эталон двумя буферами; соседа за границей заменяю крайней ячейкой.
+        // Так я воспроизвожу clamp текстуры: за краем нет нулевой температуры и нет перехода на другой край.
         std::vector<float>* cpuInput = &cpuFirst;
         std::vector<float>* cpuOutput = &cpuSecond;
         *cpuInput = initial;
@@ -211,14 +248,16 @@ int main() {
                     const float right = (*cpuInput)[static_cast<size_t>(y) * size + rightX];
                     const float top = (*cpuInput)[static_cast<size_t>(topY) * size + x];
                     const float bottom = (*cpuInput)[static_cast<size_t>(bottomY) * size + x];
-                    // Коэффициент 0,2 сохраняет текущую температуру и равномерно учитывает четыре соседние ячейки.
+                    // Беру 0,2 текущей температуры и по 0,2 температуры каждого из четырёх соседей.
                     (*cpuOutput)[index] = center + STEP_COEFFICIENT *
                         (left + right + top + bottom - 4.0f * center);
                 }
             }
+            // После полного шага меняю роли буферов; при нуле шагов оставляю начальное поле.
             std::swap(cpuInput, cpuOutput);
         }
 
+        // Определяю путь output.ppm относительно текущего рабочего каталога.
         std::error_code pathError;
         const std::filesystem::path outputPath = std::filesystem::current_path(pathError) / L"output.ppm";
         if (pathError) {
@@ -227,6 +266,7 @@ int main() {
         }
         const std::string printablePath = outputPath.u8string();
 
+        // Выбираю GPU 0 и вывожу его имя, чтобы было видно, где выполняется CUDA-часть.
         int deviceCount = 0;
         if (!checkCuda(cudaGetDeviceCount(&deviceCount), "поиск CUDA-устройств")) return 1;
         if (deviceCount == 0) {
@@ -238,8 +278,11 @@ int main() {
         if (!checkCuda(cudaGetDeviceProperties(&deviceProperties, 0), "получение свойств устройства")) return 1;
         std::cout << "Видеокарта: " << deviceProperties.name << '\n';
 
+        // Объединяю шаги настройки в do/while(false), чтобы при ошибке выйти к общей очистке.
         int resultCode = 0;
         do {
+            // Выделяю две двумерные области с выравниванием строк и переношу начальное поле в первую.
+            // Второй буфер не инициализирую: каждый шаг полностью запишет его допустимые ячейки.
             if (!checkCuda(cudaMallocPitch(reinterpret_cast<void**>(&deviceFirst), &pitchFirst,
                                            rowBytes, size), "выделение первого буфера")) {
                 resultCode = 1;
@@ -257,6 +300,7 @@ int main() {
                 break;
             }
 
+            // Описываю первую область как двумерный ресурс с одним float на texel.
             cudaResourceDesc resourceFirst{};
             resourceFirst.resType = cudaResourceTypePitch2D;
             resourceFirst.res.pitch2D.devPtr = deviceFirst;
@@ -265,13 +309,14 @@ int main() {
             resourceFirst.res.pitch2D.width = size;
             resourceFirst.res.pitch2D.height = size;
             resourceFirst.res.pitch2D.pitchInBytes = pitchFirst;
+            // Выбираю чтение без интерполяции, координаты в texel и прижатие к границе clamp.
             cudaTextureDesc textureDescription{};
             textureDescription.addressMode[0] = cudaAddressModeClamp;
             textureDescription.addressMode[1] = cudaAddressModeClamp;
             textureDescription.filterMode = cudaFilterModePoint;
             textureDescription.readMode = cudaReadModeElementType;
             textureDescription.normalizedCoords = 0;
-            // Clamp на границе и координаты центров пикселей задают такое же чтение, как в CPU-контроле.
+            // Создаю текстуру для первого буфера с теми же граничными условиями, что и на CPU.
             if (!checkCuda(cudaCreateTextureObject(&textureFirst, &resourceFirst,
                                                    &textureDescription, nullptr),
                            "создание первой текстуры")) {
@@ -279,6 +324,7 @@ int main() {
                 break;
             }
 
+            // Вторую текстуру связываю со вторым буфером и именно его шагом строки.
             cudaResourceDesc resourceSecond = resourceFirst;
             resourceSecond.res.pitch2D.devPtr = deviceSecond;
             resourceSecond.res.pitch2D.pitchInBytes = pitchSecond;
@@ -289,6 +335,8 @@ int main() {
                 break;
             }
 
+            // Согласованно храню указатель, pitch и текстуру каждого буфера; блок содержит 16 x 16 потоков.
+            // Само создание текстуры не ускоряет любую задачу: выигрыш надо измерять отдельно.
             float* inputDevice = deviceFirst;
             float* outputDevice = deviceSecond;
             size_t inputPitch = pitchFirst;
@@ -299,6 +347,7 @@ int main() {
             const dim3 blocks((size + threadsPerBlock.x - 1) / threadsPerBlock.x,
                               (size + threadsPerBlock.y - 1) / threadsPerBlock.y);
 
+            // На каждом шаге запускаю ядро и жду завершения, в том числе для проверки ошибок GPU.
             for (int iteration = 0; iteration < iterations; ++iteration) {
                 updateTemperature<<<blocks, threadsPerBlock>>>(inputTexture, outputDevice,
                                                                outputPitch, size);
@@ -310,12 +359,16 @@ int main() {
                     resultCode = 1;
                     break;
                 }
+                // Меняю местами все три пары: адреса, pitch и текстуры должны относиться к одному буферу.
+                // std::swap меняет роли ресурсов, а не копирует массив. После нечётного и чётного числа шагов
+                // результат лежит в разных исходных буферах, но inputDevice всегда указывает на актуальный.
                 std::swap(inputDevice, outputDevice);
                 std::swap(inputPitch, outputPitch);
                 std::swap(inputTexture, outputTexture);
             }
             if (resultCode != 0) break;
 
+            // Забираю последний результат с учётом pitch; при нуле шагов это исходный первый буфер.
             if (!checkCuda(cudaMemcpy2D(gpuResult.data(), rowBytes, inputDevice, inputPitch,
                                         rowBytes, size, cudaMemcpyDeviceToHost),
                            "копирование результата на CPU")) {
@@ -324,9 +377,11 @@ int main() {
             }
         } while (false);
 
+        // Освобождаю ресурсы до обработки результата; ошибка очистки тоже означает неуспех.
         if (!cleanupCuda()) resultCode = 1;
         if (resultCode != 0) return resultCode;
 
+        // Сверяю все ячейки с CPU, исключаю NaN/Inf и собираю минимум, максимум и среднее.
         float minimum = gpuResult[0];
         float maximum = gpuResult[0];
         double sum = 0.0;
@@ -343,12 +398,16 @@ int main() {
             sum += gpuValue;
             maximumDifference = std::max(maximumDifference, std::fabs(gpuValue - cpuValue));
         }
+        // Принимаю результат только в пределах абсолютного допуска 0,001 градуса.
+        // Float-арифметика CPU/GPU может округляться по-разному; совпадения всех битов я не требую.
+        // Нагреватели поддерживаются извне, поэтому сохранения общей суммы температур здесь не ожидаю.
         if (maximumDifference > COMPARISON_TOLERANCE) {
             std::cerr << "Ошибка: результаты GPU и CPU различаются; максимальная разница = "
                       << maximumDifference << ".\n";
             return 1;
         }
 
+        // Показываю статистику и максимальное расхождение, затем сохраняю карту температур.
         std::cout << std::fixed << std::setprecision(3)
                   << "Размер сетки: " << size << " x " << size << '\n'
                   << "Итераций: " << iterations << '\n'
@@ -361,6 +420,7 @@ int main() {
         std::cout << "Тепловая карта сохранена: " << printablePath << '\n';
         return 0;
     } catch (const std::bad_alloc&) {
+        // При нехватке памяти освобождаю созданные CUDA-ресурсы и возвращаю ошибку.
         cleanupCuda();
         std::cerr << "Ошибка: недостаточно памяти для расчёта.\n";
         return 1;
