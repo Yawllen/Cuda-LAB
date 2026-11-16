@@ -40,6 +40,25 @@
       "program": "${workspaceFolder}/computing_systems_cuda/lab5_texture_memory/main.exe",
       "cwd": "${workspaceFolder}/computing_systems_cuda/lab5_texture_memory",
       "externalConsole": true
+    },
+    {
+      "name": "C/C++ Runner: Debug Session",
+      "type": "cppdbg",
+      "request": "launch",
+      "args": [],
+      "stopAtEntry": false,
+      "externalConsole": true,
+      "cwd": "g:/GitHub/Cuda-LAB/computing_systems_cuda/lab1_device_info",
+      "program": "g:/GitHub/Cuda-LAB/computing_systems_cuda/lab1_device_info/build/Debug/outDebug",
+      "MIMode": "gdb",
+      "miDebuggerPath": "gdb",
+      "setupCommands": [
+        {
+          "description": "Enable pretty-printing for gdb",
+          "text": "-enable-pretty-printing",
+          "ignoreFailures": true
+        }
+      ]
     }
   ]
 }
