@@ -45,6 +45,7 @@ int main() {
     std::cout << "Найдено CUDA-устройств: " << deviceCount << "\n\n";
     for (int deviceIndex = 0; deviceIndex < deviceCount; ++deviceIndex) {
         // Создаю структуру на CPU и обнуляю поля через {}; затем API заполняет её по переданному адресу.
+        // cudaDeviceProp — стандартная структура CUDA, содержащая характеристики устройства. Фигурные скобки инициализируют её поля.
         cudaDeviceProp properties{};
         const cudaError_t propertiesResult = cudaGetDeviceProperties(&properties, deviceIndex);
         if (propertiesResult != cudaSuccess) {
@@ -62,6 +63,7 @@ int main() {
         // При сборке sm_86 обозначает архитектуру 8.6; собственного GPU-ядра в этой работе у меня нет.
         // SM — потоковый мультипроцессор с вычислительными ресурсами, а не одно CUDA-ядро.
         // maxThreadsPerBlock ограничивает один блок, не весь GPU; максимум не гарантирует лучшую скорость.
+        //Compute Capability - Версия аппаратных вычислительных возможностей GPU.
         std::cout << "Устройство " << deviceIndex << ": " << properties.name << '\n'
                   << "  Compute Capability: " << properties.major << '.' << properties.minor << '\n'
                   << "  Видеопамять: " << memoryMiB << " МиБ\n"

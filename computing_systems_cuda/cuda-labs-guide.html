@@ -1,0 +1,459 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CUDA · пять лабораторных к защите</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --background: #faf8f3;
+  --foreground: #202b35;
+  --muted: #efebe1;
+  --muted-foreground: #505d66;
+  --border: #c9c4b8;
+  --primary: #075969;
+  --primary-foreground: #fff;
+  --viz-series-1: #168d8a;
+  --viz-series-2: #c27639;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #1b242c;
+    --foreground: #f2f1e9;
+    --muted: #29353f;
+    --muted-foreground: #c5cbca;
+    --border: #515c65;
+    --primary: #a4e7df;
+    --primary-foreground: #13282a;
+    --viz-series-1: #58cec2;
+    --viz-series-2: #eaa66c;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--background); color: var(--foreground); font: 1rem/1.53 "Segoe UI", system-ui, sans-serif; }
+main { width: min(950px, 100%); margin: 0 auto; padding: clamp(16px, 5vw, 52px); }
+header { margin-bottom: 1.5rem; border-bottom: 1px solid var(--border); padding-bottom: 1rem; }
+h1 { margin: 0; font-size: clamp(1.7rem, 5vw, 2.7rem); letter-spacing: -.045em; line-height: 1.15; }
+header p { margin: .55rem 0 0; max-width: 62ch; }
+button, select, input { font: inherit; }
+.btn, .form-select { color: var(--foreground); background: var(--muted); border: 1px solid var(--border); border-radius: .4rem; padding: .38rem .62rem; }
+.btn[aria-pressed="true"] { color: var(--primary-foreground); background: var(--primary); border-color: var(--primary); }
+.form-label { display: block; min-width: 0; }
+.form-label input, .form-label select { display: block; margin-top: .2rem; }
+.form-select { max-width: 100%; }
+.form-range { width: 100%; margin-inline: 0; accent-color: var(--primary); }
+.viz-row { display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; }
+.table { width: 100%; border-collapse: collapse; }
+.table th, .table td { padding: .28rem .4rem; border-bottom: 1px solid var(--border); }
+details { padding: .45rem .7rem; background: var(--muted); border-radius: .25rem; }
+summary { font-weight: 600; }
+footer { margin-top: 1.5rem; font-size: .9rem; }
+a { color: var(--primary); }
+@media (pointer: coarse) { button, select, input[type="range"] { min-height: 44px; } }
+</style>
+</head>
+<body>
+<main>
+<header>
+<h1>Пять лабораторных CUDA</h1>
+<p>Выбери работу, измени параметры на схеме и ответь на вопрос под ней. Примеры повторяют логику лабораторных, а вычисления для рисунков выполняет браузер.</p>
+</header>
+<div id="cuda-labs" data-study>
+  <div class="viz-row" aria-label="Лабораторные">
+    <button class="btn" type="button" data-lab="0" aria-pressed="true">1. Устройство</button>
+    <button class="btn" type="button" data-lab="1" aria-pressed="false">2. Потоки</button>
+    <button class="btn" type="button" data-lab="2" aria-pressed="false">3. Редукция</button>
+    <button class="btn" type="button" data-lab="3" aria-pressed="false">4. Лучи</button>
+    <button class="btn" type="button" data-lab="4" aria-pressed="false">5. Тепло</button>
+  </div>
+  <section class="lesson" data-panel="0">
+    <h2>Как программа узнаёт, какой GPU установлен</h2>
+    <label class="form-label">Ответ CUDA Runtime
+      <select class="form-select" id="cuda-device-state">
+        <option value="found">Найдено одно устройство</option>
+        <option value="empty">Устройств нет</option>
+        <option value="error">Ошибка запроса</option>
+      </select>
+    </label>
+    <ol class="flow" id="cuda-device-flow" aria-label="Путь выполнения"></ol>
+    <dl class="facts" id="cuda-device-props"></dl>
+    <div class="study">
+      <p><strong>Покажи в коде.</strong> <code>lab1_device_info/main.cu</code> → <code>cudaGetDeviceCount</code> → цикл с <code>cudaGetDeviceProperties</code>. Если запрос свойств конкретного устройства завершается ошибкой, программа тоже возвращает 1.</p>
+      <details><summary>Что означает Compute Capability 8.6?</summary><p>Это версия набора аппаратных возможностей GPU. В сборке ей соответствует цель <code>sm_86</code>. Версия CUDA Toolkit относится к компилятору и библиотекам.</p></details>
+      <details><summary>Почему у работы №1 нет сетки потоков?</summary><p>Хост запрашивает сведения через CUDA Runtime. В программе отсутствует запуск ядра <code>&lt;&lt;&lt;…&gt;&gt;&gt;</code>.</p></details>
+    </div>
+  </section>
+  <section class="lesson" data-panel="1" hidden>
+    <h2>Как поток получает элемент вектора</h2>
+    <label class="form-label">Размер вектора N · <output id="cuda-vector-n">257</output>
+      <input class="form-range" id="cuda-vector-size" type="range" min="225" max="520" value="257">
+    </label>
+    <div class="viz-row" id="cuda-vector-counts" aria-live="polite"></div>
+    <div class="mono">i = blockIdx.x × 256 + threadIdx.x</div>
+    <div id="cuda-vector-caption"></div>
+    <div class="warp" id="cuda-warp" aria-label="32 потока выбранного warp"></div>
+    <div class="viz-row" id="cuda-vector-legend" aria-live="polite"></div>
+    <div class="study">
+      <p><strong>Покажи в коде.</strong> <code>lab2_vector_add/main.cu</code> → <code>addVectors</code>. CPU выделяет буферы и копирует A и B в global memory. GPU вычисляет <code>C[i] = A[i] + B[i]</code>. CPU получает C и проверяет каждый элемент.</p>
+      <details><summary>Сколько потоков запускается при N = 257?</summary><p>Два блока по 256, всего 512. В первом блоке полезны все потоки. Во втором полезен только <code>threadIdx.x = 0</code> с глобальным индексом 256. Остальные пропускают тело <code>if (index &lt; size)</code>.</p></details>
+      <details><summary>Что означает расхождение внутри warp?</summary><p>Warp объединяет 32 потока. При N = 257 в показанном warp условие истинно для одной позиции и ложно для 31. Маска показывает, какие потоки выполняют запись C. Схема иллюстрирует условие в исходнике, а машинные инструкции зависят от компилятора.</p></details>
+    </div>
+  </section>
+  <section class="lesson" data-panel="2" hidden>
+    <h2>Как блок получает частичную сумму</h2>
+    <div class="viz-row" aria-label="Шаг редукции">
+      <button class="btn" type="button" data-step="0" aria-pressed="true">Загрузка</button>
+      <button class="btn" type="button" data-step="1" aria-pressed="false">stride 4</button>
+      <button class="btn" type="button" data-step="2" aria-pressed="false">stride 2</button>
+      <button class="btn" type="button" data-step="3" aria-pressed="false">stride 1</button>
+      <button class="btn" type="button" data-step="4" aria-pressed="false">Запись суммы</button>
+    </div>
+    <div>Учебный блок из 8 потоков · в коде 256</div>
+    <table class="table table-sm reduce" aria-label="Shared memory и роли потоков">
+      <thead><tr><th scope="col">t</th><th scope="col">Операция потока</th><th scope="col">sharedSums[t]</th></tr></thead>
+      <tbody id="cuda-reduce-rows"></tbody>
+    </table>
+    <div id="cuda-reduce-note" aria-live="polite"></div>
+    <div class="study">
+      <p><strong>Покажи в коде.</strong> <code>lab3_shared_memory/main.cu</code> → <code>dotProductKernel</code>. Третий параметр запуска выделяет блоку <code>256 × sizeof(double) = 2048</code> байт. Потоки загружают произведения. На шагах <code>128 → 64 → … → 1</code> нижняя половина оставшихся ячеек прибавляет верхнюю.</p>
+      <details><summary>Почему лишние потоки записывают 0 и идут дальше?</summary><p>Ноль сохраняет сумму, а потоки блока продолжают участвовать в барьерах. Барьер после записи даёт следующему шагу прочитать готовые значения. Поэтому <code>__syncthreads()</code> расположен снаружи ветки сложения.</p></details>
+      <details><summary>Где складываются результаты разных блоков?</summary><p>Поток 0 каждого блока пишет по отдельному индексу <code>partialSums[blockIdx.x]</code> в global memory. CPU забирает массив и складывает его. Сравнение со скалярным произведением учитывает погрешность <code>double</code>.</p></details>
+    </div>
+  </section>
+  <section class="lesson" data-panel="3" hidden>
+    <h2>Как поток выбирает цвет пикселя</h2>
+    <div class="split">
+      <figure class="image-box">
+        <div class="image-frame">
+          <canvas id="cuda-ray-image" width="256" height="256" role="img" aria-label="Сцена из четырёх сфер. Координаты пикселя меняются ползунками."></canvas>
+          <span class="cross" id="cuda-ray-cross" aria-hidden="true"></span>
+        </div>
+        <figcaption>Сцена 256 × 256 · щёлкни по пикселю</figcaption>
+      </figure>
+      <div class="inspection">
+        <div class="coordinates">
+          <label class="form-label">x · <output id="cuda-ray-x-value"></output><input class="form-range" id="cuda-ray-x" type="range" min="0" max="255" value="107"></label>
+          <label class="form-label">y · <output id="cuda-ray-y-value"></output><input class="form-range" id="cuda-ray-y" type="range" min="0" max="255" value="107"></label>
+        </div>
+        <div id="cuda-ray-mapping"></div>
+        <table class="table table-sm" aria-label="Пересечения луча со сферами">
+          <thead><tr><th scope="col">Сфера</th><th scope="col">Расстояние t</th></tr></thead>
+          <tbody id="cuda-ray-hits"></tbody>
+        </table>
+        <div id="cuda-ray-result" aria-live="polite"></div>
+      </div>
+    </div>
+    <div class="study">
+      <p><strong>Покажи в коде.</strong> <code>lab4_constant_memory/main.cu</code> → <code>cudaMemcpyToSymbol(constantSpheres, …)</code> → <code>renderKernel</code> → <code>tracePixel</code>. Блок 16 × 16 получает квадрат пикселей. Один поток выпускает из своего пикселя луч вдоль +Z, перебирает четыре сферы и пишет RGB по адресу <code>y × width + x</code>.</p>
+      <details><summary>Как код обрабатывает перекрывающиеся сферы?</summary><p>Учитывает только пересечения перед лучом с <code>t &gt; 0.001</code> и оставляет минимальное t. Для победившей сферы вычисляет освещение по нормали. Если попаданий нет, рисует фон.</p></details>
+      <details><summary>Почему параметры сфер лежат в constant memory?</summary><p>Все блоки читают одну и ту же сцену. В цикле перебора потоки обычно обращаются к одной сфере одновременно. Совпадающие адреса внутри warp подходят для широковещательного чтения из constant cache. Цвета пикселей записываются в отдельный буфер global memory.</p></details>
+    </div>
+  </section>
+  <section class="lesson" data-panel="4" hidden>
+    <h2>Как тепло переходит в соседние ячейки</h2>
+    <label class="form-label">Итерация t · <output id="cuda-heat-time-value"></output>
+      <input class="form-range" id="cuda-heat-time" type="range" min="0" max="100" value="0">
+    </label>
+    <div class="split">
+      <figure class="image-box">
+        <div class="image-frame">
+          <canvas id="cuda-heat-image" width="32" height="32" role="img" aria-label="Температурное поле 32 на 32. Координаты ячейки меняются ползунками."></canvas>
+          <span class="cross" id="cuda-heat-cross" aria-hidden="true"></span>
+        </div>
+        <figcaption>Поле 32 × 32 на шаге t · щёлкни по ячейке</figcaption>
+        <div class="heat-scale"><span>20 °C</span><span>100 °C</span></div>
+      </figure>
+      <div class="inspection">
+        <div class="coordinates">
+          <label class="form-label">x · <output id="cuda-heat-x-value"></output><input class="form-range" id="cuda-heat-x" type="range" min="0" max="31" value="8"></label>
+          <label class="form-label">y · <output id="cuda-heat-y-value"></output><input class="form-range" id="cuda-heat-y" type="range" min="0" max="31" value="9"></label>
+        </div>
+        <div id="cuda-heat-buffers"></div>
+        <div class="stencil" id="cuda-heat-stencil" aria-label="Центр и четыре соседа"></div>
+        <div id="cuda-heat-result" aria-live="polite"></div>
+      </div>
+    </div>
+    <div class="study">
+      <p><strong>Покажи в коде.</strong> <code>lab5_texture_memory/main.cu</code> → <code>updateTemperature</code>. Источники держат 100, 80, 60 и 90 °C. Поток обычной ячейки читает центр и четырёх соседей через <code>tex2D</code> и пишет <code>C + 0.2 × (L + R + U + D − 4C)</code>.</p>
+      <details><summary>Что происходит на краю поля?</summary><p><code>cudaAddressModeClamp</code> прижимает координату к краю. Для ячейки <code>(0, 0)</code> левый и верхний соседи читаются из <code>(0, 0)</code>. Координаты текстуры ненормированные, фильтр точечный.</p></details>
+      <details><summary>Зачем два буфера, texture object и pitch?</summary><p>Все потоки читают один старый снимок и пишут новый в другой буфер. После ядра CPU меняет роли ресурсов без копирования массива. Texture object задаёт правила чтения существующего GPU-буфера. <code>pitch</code> хранит расстояние между началами соседних строк в байтах, с учётом выравнивания.</p></details>
+    </div>
+  </section>
+</div>
+<style>
+  #cuda-labs {
+    --work: var(--viz-series-1, var(--blue));
+    --wait: var(--viz-series-2, var(--orange));
+    color: var(--foreground);
+    display: grid;
+    gap: 1rem;
+  }
+  #cuda-labs [hidden] { display: none !important; }
+  #cuda-labs .lesson { display: grid; align-content: start; gap: .75rem; }
+  #cuda-labs .lesson h2 { font-size: 1.24em; line-height: 1.25; }
+  #cuda-labs .mono, #cuda-labs .warp, #cuda-labs output { font-family: ui-monospace, Consolas, monospace; }
+  #cuda-labs output { font-weight: 650; }
+  #cuda-labs .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: .65rem 1rem; margin: 0; }
+  #cuda-labs .facts dd { margin: 0; font-weight: 650; }
+  #cuda-labs .flow { list-style: none; display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin: 0; padding: 0; }
+  #cuda-labs .flow li { display: flex; align-items: center; gap: .4rem; overflow-wrap: anywhere; }
+  #cuda-labs .flow li + li::before { content: '→'; color: var(--muted-foreground); }
+  #cuda-labs .flow span, #cuda-labs .legend-chip { padding: .3rem .5rem; border-radius: .25rem; background: var(--muted); color: var(--foreground); }
+  #cuda-labs .work { background: color-mix(in srgb, var(--work) 19%, var(--background)); }
+  #cuda-labs .wait { background: color-mix(in srgb, var(--wait) 19%, var(--background)); }
+  #cuda-labs .warp { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: .22rem; }
+  #cuda-labs .warp span { padding: .28rem 0; text-align: center; border-radius: .25rem; }
+  #cuda-labs .warp .wait { text-decoration: line-through; }
+  #cuda-labs .reduce td:first-child, #cuda-labs .reduce td:last-child { font-variant-numeric: tabular-nums; }
+  #cuda-labs table { margin: 0; }
+  #cuda-labs th, #cuda-labs td { text-align: left; }
+  #cuda-labs .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 1rem; align-items: start; }
+  #cuda-labs .image-box { margin: 0; min-width: 0; }
+  #cuda-labs .image-frame { position: relative; }
+  #cuda-labs canvas { display: block; width: 100%; height: auto; border-radius: .3rem; }
+  #cuda-labs #cuda-heat-image { image-rendering: pixelated; }
+  #cuda-labs figcaption { margin-top: .33rem; }
+  #cuda-labs .cross { position: absolute; width: .72rem; height: .72rem; border: 2px solid var(--foreground); outline: 1px solid var(--background); transform: translate(-50%, -50%); pointer-events: none; }
+  #cuda-labs .inspection { min-width: 0; display: grid; gap: .6rem; }
+  #cuda-labs .coordinates { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: .65rem; }
+  #cuda-labs .heat-scale { display: flex; justify-content: space-between; gap: 1rem; margin-top: .3rem; }
+  #cuda-labs .heat-scale::before { content: ''; order: 0; align-self: center; height: .5rem; flex: 1; background: linear-gradient(90deg, #123563, #6642a1, #e56452, #ffe58a); }
+  #cuda-labs .heat-scale span:first-child { order: -1; }
+  #cuda-labs .heat-scale span:last-child { order: 1; }
+  #cuda-labs .stencil { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: .2rem; }
+  #cuda-labs .stencil span { padding: .3rem .1rem; text-align: center; }
+  #cuda-labs .stencil small { display: block; }
+  #cuda-labs .study { display: none; }
+  #cuda-labs[data-study] .study { display: grid; gap: .6rem; border-top: 1px solid var(--border); padding-top: .85rem; }
+  #cuda-labs .study p { margin: .25rem 0; }
+  @media (max-width: 600px) {
+    #cuda-labs .split { grid-template-columns: 1fr; }
+    #cuda-labs .image-box { width: min(100%, 300px); }
+  }
+</style>
+<script>
+(() => {
+  const root = document.getElementById('cuda-labs');
+  const byId = (id) => root.querySelector('#cuda-' + id);
+  const tabs = Array.from(root.querySelectorAll('[data-lab]'));
+  const panels = Array.from(root.querySelectorAll('[data-panel]'));
+  const clamp = (value, limit) => Math.max(0, Math.min(limit - 1, value));
+  const deviceStates = {
+    found: ['cudaGetDeviceCount → 1', 'cudaGetDeviceProperties(0)', 'Вывод свойств', 'return 0'],
+    empty: ['cudaGetDeviceCount → 0 устройств', 'Сообщение об отсутствии GPU', 'return 0'],
+    error: ['cudaGetDeviceCount → ошибка', 'cudaGetErrorString', 'return 1']
+  };
+  const deviceProps = [
+    ['Видеокарта', 'RTX 3060'], ['Compute Capability', '8.6'], ['Видеопамять', '12 287 МиБ'],
+    ['Мультипроцессоры SM', '28'], ['Лимит потоков в блоке', '1024']
+  ];
+  function showDevice() {
+    const state = byId('device-state').value;
+    byId('device-flow').innerHTML = deviceStates[state].map((step) => '<li><span>' + step + '</span></li>').join('');
+    byId('device-props').innerHTML = state === 'found'
+      ? deviceProps.map(([label, value]) => '<div><dt>' + label + '</dt><dd>' + value + '</dd></div>').join('')
+      : '';
+  }
+
+  function showVector() {
+    const n = Number(byId('vector-size').value);
+    const blocks = Math.ceil(n / 256);
+    const block = blocks - 1;
+    const warp = Math.floor(((n - 1) % 256) / 32);
+    const start = block * 256 + warp * 32;
+    const useful = n - start;
+    byId('vector-n').textContent = n;
+    byId('vector-counts').textContent = 'Блоки: ' + blocks + ' × 256 потоков · всего ' + (blocks * 256) +
+      ' · без записи ' + (blocks * 256 - n);
+    byId('vector-caption').textContent = 'Блок ' + block + ', warp ' + warp + ' · глобальные индексы';
+    byId('warp').innerHTML = Array.from({length: 32}, (_, lane) => {
+      const index = start + lane;
+      return '<span class="' + (index < n ? 'work' : 'wait') + '">' + index + '</span>';
+    }).join('');
+    byId('vector-legend').innerHTML = '<span class="legend-chip work">i &lt; N · запись C: ' + useful +
+      '</span><span class="legend-chip wait">i ≥ N · пропуск: ' + (32 - useful) + '</span>';
+  }
+
+  const reduceSteps = Array.from(root.querySelectorAll('[data-step]'));
+  function showReduction(step) {
+    const values = [1, 2, 3, 4, 5, 6, 0, 0];
+    const operations = values.map((value, t) => t < 6 ? 'Записать произведение ' + value : 'Записать 0 вне массива');
+    let active = 8;
+    for (let round = 1; round <= Math.min(step, 3); round += 1) {
+      active /= 2;
+      for (let t = 0; t < active; t += 1) {
+        operations[t] = values[t] + ' + ' + values[t + active] + ' (ячейки ' + t + ' и ' + (t + active) + ')';
+        values[t] += values[t + active];
+      }
+    }
+    reduceSteps.forEach((button, index) => button.setAttribute('aria-pressed', String(index === step)));
+    byId('reduce-rows').innerHTML = values.map((value, t) => {
+      const operation = step === 4 ? (t === 0 ? 'Пишет partialSums[blockIdx.x]' : 'Завершил работу')
+        : (t < active ? operations[t] : 'Участвует в барьере');
+      return '<tr class="' + (t < active ? 'work' : '') + '"><th scope="row">' + t +
+        '</th><td>' + operation + '</td><td>' + (t < active ? value : '—') + '</td></tr>';
+    }).join('');
+    byId('reduce-note').textContent = step === 4 ? 'Сумма блока = 21 → global memory → CPU'
+      : '__syncthreads() · все 8 потоков переходят к следующему шагу';
+  }
+
+  const spheres = [
+    [-.48, -.18, 0, .52, [.90, .22, .16]],
+    [.48, -.16, .15, .48, [.18, .48, .92]],
+    [0, .48, .35, .38, [.98, .72, .15]],
+    [.02, -.52, .55, .30, [.34, .82, .38]]
+  ];
+  function trace(x, y) {
+    const u = (x + .5 - 128) / 128;
+    const v = (128 - y - .5) / 128;
+    let best = -1;
+    let closest = Infinity;
+    let normal = null;
+    const hits = spheres.map(([sx, sy, sz, radius], index) => {
+      const dx = u - sx;
+      const dy = v - sy;
+      const dz = -3 - sz;
+      const discriminant = radius * radius - dx * dx - dy * dy;
+      if (discriminant < 0) return null;
+      const root = Math.sqrt(discriminant);
+      const near = -dz - root;
+      const distance = near > .001 ? near : -dz + root;
+      if (distance <= .001) return null;
+      if (distance < closest) {
+        best = index;
+        closest = distance;
+        normal = [dx, dy, dz + distance];
+      }
+      return distance;
+    });
+    const blend = .5 * (v + 1);
+    let color = [.08 + .12 * blend, .10 + .20 * blend, .16 + .34 * blend];
+    if (normal) {
+      const [nx, ny, nz] = normal;
+      const dot = (-.436435 * nx + .872871 * ny - .218218 * nz) / Math.hypot(nx, ny, nz);
+      color = spheres[best][4].map((channel) => channel * (.15 + .85 * Math.max(dot, 0)));
+    }
+    return {hits, best, color: color.map((channel) => Math.round(channel * 255))};
+  }
+  function raster(canvas, getColor) {
+    const context = canvas.getContext('2d');
+    const image = context.createImageData(canvas.width, canvas.height);
+    for (let y = 0; y < canvas.height; y += 1) {
+      for (let x = 0; x < canvas.width; x += 1) {
+        image.data.set([...getColor(x, y), 255], (y * canvas.width + x) * 4);
+      }
+    }
+    context.putImageData(image, 0, 0);
+  }
+  function setCross(kind, x, y, size) {
+    const cross = byId(kind + '-cross');
+    cross.style.left = (100 * (x + .5) / size) + '%';
+    cross.style.top = (100 * (y + .5) / size) + '%';
+    byId(kind + '-x-value').textContent = x;
+    byId(kind + '-y-value').textContent = y;
+  }
+  let rayDrawn = false;
+  function showRay() {
+    if (!rayDrawn) {
+      raster(byId('ray-image'), (x, y) => trace(x, y).color);
+      rayDrawn = true;
+    }
+    const x = Number(byId('ray-x').value);
+    const y = Number(byId('ray-y').value);
+    const {hits, best, color} = trace(x, y);
+    setCross('ray', x, y, 256);
+    byId('ray-mapping').textContent = 'Блок (' + Math.floor(x / 16) + ', ' + Math.floor(y / 16) +
+      ') · поток (' + (x % 16) + ', ' + (y % 16) + ')';
+    byId('ray-hits').innerHTML = hits.map((hit, i) => '<tr class="' + (i === best ? 'work' : '') +
+      '"><th scope="row">Сфера ' + (i + 1) + '</th><td>' +
+      (hit === null ? 'Промах' : hit.toFixed(3) + (i === best ? ' · ближайшая' : '')) + '</td></tr>').join('');
+    byId('ray-result').textContent = (best < 0 ? 'Градиент фона' : 'Цвет сферы ' + (best + 1)) + ' · RGB(' + color.join(', ') + ')';
+  }
+
+  const fieldSize = 32;
+  const source = new Map([[8 + 8 * 32, 100], [24 + 8 * 32, 80], [8 + 24 * 32, 60], [24 + 24 * 32, 90]]);
+  const initial = new Float32Array(fieldSize * fieldSize).fill(20);
+  source.forEach((value, index) => { initial[index] = value; });
+  const fields = [initial];
+  const read = (field, x, y) => field[clamp(y, fieldSize) * fieldSize + clamp(x, fieldSize)];
+  function fieldAt(step) {
+    while (fields.length <= step) {
+      const prev = fields.at(-1);
+      const next = prev.map((center, i) => {
+        const x = i % fieldSize;
+        const y = Math.floor(i / fieldSize);
+        const adjacent = read(prev, x - 1, y) + read(prev, x + 1, y) + read(prev, x, y - 1) + read(prev, x, y + 1);
+        return source.get(i) ?? center + .2 * (adjacent - 4 * center);
+      });
+      fields.push(next);
+    }
+    return fields[step];
+  }
+  const heatStops = [[18, 53, 99], [102, 66, 161], [229, 100, 82], [255, 229, 138]];
+  function heatColor(value) {
+    const scale = 3 * Math.max(0, Math.min(1, (value - 20) / 80));
+    const segment = Math.min(2, Math.floor(scale));
+    return heatStops[segment].map((channel, i) =>
+      Math.round(channel + (heatStops[segment + 1][i] - channel) * (scale - segment)));
+  }
+  const temperature = new Intl.NumberFormat('ru-RU', {maximumFractionDigits: 2});
+  let heatDrawn = -1;
+  function showHeat() {
+    const step = Number(byId('heat-time').value);
+    const x = Number(byId('heat-x').value);
+    const y = Number(byId('heat-y').value);
+    const current = fieldAt(step);
+    if (heatDrawn !== step) {
+      raster(byId('heat-image'), (px, py) => heatColor(read(current, px, py)));
+      heatDrawn = step;
+    }
+    setCross('heat', x, y, fieldSize);
+    byId('heat-time-value').textContent = step;
+    byId('heat-buffers').textContent = step % 2 === 0 ? 'Чтение A → запись B' : 'Чтение B → запись A';
+    const sample = (label, dx, dy) => {
+      const edge = clamp(x + dx, fieldSize) !== x + dx || clamp(y + dy, fieldSize) !== y + dy;
+      return '<span class="' + (dx === 0 && dy === 0 ? 'work' : edge ? 'wait' : '') + '"><small>' +
+        label + (edge ? ' · край' : '') + '</small>' + temperature.format(read(current, x + dx, y + dy)) + '°</span>';
+    };
+    const index = y * fieldSize + x;
+    const isSource = source.has(index);
+    byId('heat-stencil').innerHTML = isSource ? '' : '<span></span>' + sample('верх', 0, -1) +
+      '<span></span>' + sample('лево', -1, 0) + sample('центр', 0, 0) + sample('право', 1, 0) +
+      '<span></span>' + sample('низ', 0, 1) + '<span></span>';
+    const next = fieldAt(step + 1)[index];
+    byId('heat-result').textContent = (isSource ? 'Постоянный источник' : 'Расчёт по пяти ячейкам') +
+      ' · t + 1: ' + temperature.format(next) + ' °C';
+  }
+
+  function pickCell(kind, size, render) {
+    byId(kind + '-image').addEventListener('click', (event) => {
+      const rect = event.currentTarget.getBoundingClientRect();
+      byId(kind + '-x').value = clamp(Math.floor((event.clientX - rect.left) / rect.width * size), size);
+      byId(kind + '-y').value = clamp(Math.floor((event.clientY - rect.top) / rect.height * size), size);
+      render();
+    });
+  }
+  const renderers = [showDevice, showVector, () => {}, showRay, showHeat];
+  function showLab(selected) {
+    tabs.forEach((tab, index) => tab.setAttribute('aria-pressed', String(index === selected)));
+    panels.forEach((panel, index) => { panel.hidden = index !== selected; });
+    renderers[selected]();
+  }
+  tabs.forEach((tab, index) => tab.addEventListener('click', () => showLab(index)));
+  reduceSteps.forEach((button, index) => button.addEventListener('click', () => showReduction(index)));
+  byId('device-state').addEventListener('change', showDevice);
+  byId('vector-size').addEventListener('input', showVector);
+  ['ray-x', 'ray-y'].forEach((id) => byId(id).addEventListener('input', showRay));
+  ['heat-time', 'heat-x', 'heat-y'].forEach((id) => byId(id).addEventListener('input', showHeat));
+  pickCell('ray', 256, showRay);
+  pickCell('heat', fieldSize, showHeat);
+  showReduction(0);
+  showLab(0);
+})();
+</script>
+
+<footer><a href="https://docs.nvidia.com/cuda/cuda-programming-guide/01-introduction/programming-model.html">NVIDIA · модель программирования CUDA</a></footer>
+</main>
+</body>
+</html>

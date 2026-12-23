@@ -6,17 +6,28 @@
 
 #include <cuda_runtime.h>
 
+#include <chrono>
 #include <cstddef>
+#include <iomanip>
 #include <iostream>
 #include <new>
 #include <vector>
 
 // В addVectors я поручаю каждому CUDA-потоку сложение одной пары элементов.
-// __global__ означает, что я запускаю функцию с CPU, а её экземпляры выполняются потоками GPU.
+// __global__ означает, что я запускаю функцию с CPU, а её экземпляры выполняются потоками GPU. Такая функция называется ядром (kernel).
 __global__ void addVectors(const int* vectorA, const int* vectorB, int* result, int size)
 {
-    // Получаю общий индекс из номера блока, размера блока и номера потока внутри блока.
+    // Выч общий индекс из номера блока, размера блока и номера потока внутри блока.
     // threadIdx.x уникален только внутри блока; слагаемое blockIdx.x * blockDim.x различает блоки.
+    //В CUDA существует иерархия:
+    // Grid (сетка) — совокупность всех блоков.
+    // Block (блок) — группа потоков.
+    //Thread (поток) — отдельный экземпляр выполнения ядра.
+
+    // blockIdx.x - Номер текущего блока
+    //blockDim.x - Количество потоков в блоке
+    // threadIdx.x - Номер потока внутри блока
+    // index=2*256+10=522 - Значит, этот поток будет складывать элементы с индексом 522.
     const int index = blockIdx.x * blockDim.x + threadIdx.x;
     // Проверяю границу: в последнем блоке могут оказаться потоки без своего элемента.
     if (index < size) {
@@ -24,6 +35,7 @@ __global__ void addVectors(const int* vectorA, const int* vectorB, int* result, 
         result[index] = vectorA[index] + vectorB[index];
     }
 }
+//Каждый поток записывает результат в собственную ячейку массива. Конфликта записи нет.
 
 // Через checkCuda я проверяю код API и печатаю название неудачной операции.
 bool checkCuda(cudaError_t status, const char* operation)
@@ -40,23 +52,29 @@ bool checkCuda(cudaError_t status, const char* operation)
 // В main я организую ввод, обмен памятью, вычисление и контроль результата.
 int main()
 {
-    // Настраиваю русскую консоль; выбираю 256 потоков на блок и ограничиваю размер ввода.
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
 
-    constexpr int maxVectorSize = 1'000'000;
+    constexpr int maxVectorSize = 1'000'000; // constexpr — значение известно на этапе компиляции и не может изменяться.
     // Выбираю 256 как размер блока, а не предел GPU и не доказанный оптимум производительности.
     constexpr int threadsPerBlock = 256;
 
-    int* deviceA = nullptr;
-    int* deviceB = nullptr;
-    int* deviceResult = nullptr;
-    // В freeDeviceMemory я освобождаю все созданные буферы, в том числе после ошибки.
-    const auto freeDeviceMemory = [&]() {
-        // Сначала вызываю cudaFree, затем учитываю прошлые ошибки: не пропускаю очистку других буферов.
+    int* deviceA = nullptr; // Указатель на первый вектор в памяти GPU; nullptr означает, что память ещё не выделена.
+    int* deviceB = nullptr; // Указатель на второй вектор в памяти GPU; nullptr означает, что память ещё не выделена.
+    int* deviceResult = nullptr; // Указатель на результат в памяти GPU; nullptr означает, что память ещё не выделена.
+    cudaEvent_t gpuStart = nullptr;
+    cudaEvent_t gpuStop = nullptr;
+    // В freeCudaResources я освобождаю события и буферы, в том числе после ошибки.
+    const auto freeCudaResources = [&]() { // [&] Захват внешних переменных по ссылке
         bool success = true;
-        if (deviceResult != nullptr) {
-            success = checkCuda(cudaFree(deviceResult), "cudaFree для результата") && success;
+        if (gpuStop != nullptr) {
+            success = checkCuda(cudaEventDestroy(gpuStop), "cudaEventDestroy для конца замера") && success;
+        }
+        if (gpuStart != nullptr) {
+            success = checkCuda(cudaEventDestroy(gpuStart), "cudaEventDestroy для начала замера") && success;
+        }
+        if (deviceResult != nullptr) { // Если память была выделена, освобождаю её и проверяю код состояния.
+            success = checkCuda(cudaFree(deviceResult), "cudaFree для результата") && success; 
             deviceResult = nullptr;
         }
         if (deviceB != nullptr) {
@@ -98,15 +116,17 @@ int main()
 
         // Заполняю векторы воспроизводимыми значениями, чтобы результат можно было повторить.
         // Эти std::vector находятся в памяти CPU; их адреса я не передаю ядру как адреса GPU.
+        //std::vector — динамический массив C++, который самостоятельно управляет выделенной ему памятью  
         std::vector<int> vectorA(size);
         std::vector<int> vectorB(size);
         std::vector<int> result(size);
-        for (int i = 0; i < size; ++i) {
+        std::vector<int> cpuResult(size);
+        for (int i = 0; i < size; ++i) { //Заполняем массивы воспроизводимыми значениями.
             vectorA[i] = i % 100 - 50;
             vectorB[i] = (i * 3) % 100 - 50;
         }
 
-        const std::size_t bytes = static_cast<std::size_t>(size) * sizeof(int);
+        const std::size_t bytes = static_cast<std::size_t>(size) * sizeof(int); //
         // Выделяю три GPU-буфера; размер задаю в байтах, а не в числе элементов.
         // cudaMalloc записывает адрес через void**: передаю адрес переменной-указателя с нужным приведением.
         // deviceResult не обнуляю: ядро запишет каждый допустимый элемент до чтения результата.
@@ -119,6 +139,10 @@ int main()
             return 1;
         }
         // Переношу оба входных вектора с CPU на GPU; результат ядро заполнит само.
+        //deviceA	Куда копируем
+        //vectorA.data()	Откуда копируем
+        //bytes	Сколько байтов
+        //cudaMemcpyHostToDevice	Направление копирования CPU → GPU
         if (!checkCuda(cudaMemcpy(deviceA, vectorA.data(), bytes, cudaMemcpyHostToDevice),
                        "cudaMemcpy первого вектора на GPU") ||
             !checkCuda(cudaMemcpy(deviceB, vectorB.data(), bytes, cudaMemcpyHostToDevice),
@@ -128,27 +152,50 @@ int main()
 
         // Округляю число блоков вверх, чтобы покрыть весь вектор, включая неполный хвост.
         // Например, для N=257 запускаю 2 блока по 256 потоков; 255 лишних отсеиваю условием index < size.
+        // Расчет количества блоков: (size + threadsPerBlock - 1) / threadsPerBlock
         const int blocksPerGrid = (size + threadsPerBlock - 1) / threadsPerBlock;
         // Запускаю ядро; проверяю запуск и завершение, затем забираю результат на CPU.
         // В <<<...>>> передаю число блоков и число потоков в блоке, а не размеры массивов в байтах.
-        // Запуск асинхронный: cudaGetLastError проверяет ошибку запуска, cudaDeviceSynchronize ждёт GPU.
+        // Запуск ядра асинхронный: cudaGetLastError проверяет ошибку запуска, cudaDeviceSynchronize ждёт GPU.
         // После ожидания копирую данные DeviceToHost, чтобы CPU мог прочитать и проверить результат.
         addVectors<<<blocksPerGrid, threadsPerBlock>>>(deviceA, deviceB, deviceResult, size);
-        if (!checkCuda(cudaGetLastError(), "запуск ядра сложения") ||
+
+        // Первый запуск прогревает ядро и не входит в замер.
+        if (!checkCuda(cudaGetLastError(), "прогрев ядра сложения") ||
             !checkCuda(cudaDeviceSynchronize(), "cudaDeviceSynchronize") ||
+            !checkCuda(cudaEventCreate(&gpuStart), "cudaEventCreate для начала замера") ||
+            !checkCuda(cudaEventCreate(&gpuStop), "cudaEventCreate для конца замера") ||
+            !checkCuda(cudaEventRecord(gpuStart), "cudaEventRecord для начала замера")) {
+            return 1;
+        }
+
+        addVectors<<<blocksPerGrid, threadsPerBlock>>>(deviceA, deviceB, deviceResult, size);
+        float gpuTimeMs = 0.0f;
+        // События окружают только ядро. Жду второе событие, затем считываю время и копирую результат.
+        if (!checkCuda(cudaGetLastError(), "запуск ядра сложения") ||
+            !checkCuda(cudaEventRecord(gpuStop), "cudaEventRecord для конца замера") ||
+            !checkCuda(cudaEventSynchronize(gpuStop), "ожидание ядра сложения") ||
+            !checkCuda(cudaEventElapsedTime(&gpuTimeMs, gpuStart, gpuStop), "замер времени ядра") ||
             !checkCuda(cudaMemcpy(result.data(), deviceResult, bytes, cudaMemcpyDeviceToHost),
                        "cudaMemcpy результата с GPU")) {
             return 1;
         }
 
-        // Пересчитываю суммы на CPU. Для целых чисел требую точного совпадения каждого элемента.
+        // На CPU тоже измеряю только сложение и запись результата в уже выделенный массив.
+        const auto cpuStart = std::chrono::steady_clock::now();
+        for (int i = 0; i < size; ++i) {
+            cpuResult[i] = vectorA[i] + vectorB[i];
+        }
+        const auto cpuStop = std::chrono::steady_clock::now();
+        const double cpuTimeMs = std::chrono::duration<double, std::milli>(cpuStop - cpuStart).count();
+
+        // Для целых чисел требую точного совпадения каждого элемента.
         // Входные значения лежат в -50..49, сумма в -100..98: переполнения int в моих данных нет.
         resultsMatch = true;
         for (int i = 0; i < size; ++i) {
-            const int cpuResult = vectorA[i] + vectorB[i];
-            if (result[i] != cpuResult) {
+            if (result[i] != cpuResult[i]) {
                 std::cerr << "Ошибка: результаты GPU и CPU различаются в элементе " << i
-                          << " (GPU: " << result[i] << ", CPU: " << cpuResult << ").\n";
+                          << " (GPU: " << result[i] << ", CPU: " << cpuResult[i] << ").\n";
                 resultsMatch = false;
                 break;
             }
@@ -161,6 +208,17 @@ int main()
         for (int i = 0; i < displayedElements; ++i) {
             std::cout << result[i] << (i + 1 == displayedElements ? '\n' : ' ');
         }
+        if (resultsMatch) {
+            std::cout << std::fixed << std::setprecision(6)
+                      << "Время сложения на CPU: " << cpuTimeMs << " мс\n"
+                      << "Время ядра GPU без копирования: " << gpuTimeMs << " мс\n";
+            if (cpuTimeMs > 0.0 && gpuTimeMs > 0.0f) {
+                std::cout << std::setprecision(3)
+                          << "Ускорение вычисления (CPU / GPU): " << cpuTimeMs / gpuTimeMs << "x\n";
+            } else {
+                std::cout << "Ускорение не рассчитано: время ниже разрешения таймера.\n";
+            }
+        }
         return resultsMatch ? 0 : 1;
     };
 
@@ -172,7 +230,7 @@ int main()
     }
 
     // Считаю работу успешной только при совпадении сумм и успешной очистке памяти.
-    if (!freeDeviceMemory()) {
+    if (!freeCudaResources()) {
         programResult = 1;
     }
     if (programResult == 0 && resultsMatch) {
